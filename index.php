@@ -1,42 +1,53 @@
 <?php
-  require_once 'functions.php';
+require __DIR__ . '/connect.php';
+require_once __DIR__ . '/functions.php';
+require __DIR__ . '/validate.php';
 
-  $featuredCourses = [
-    [
-      "title" => "Web Development",
-      "description" => "Learn HTML & CSS from basics",
-      "image" => "https://imgs.search.brave.com/NkTw8y6VOAP2mgdQzuup-mdSA36JvzysYJ0jSsFRwk0/rs:fit:860:0:0:0/g:ce/aHR0cHM6Ly9tZWRp/YS5nZXR0eWltYWdl/cy5jb20vaWQvMjIy/NDQ1MzU3Mi9waG90/by9jb21wdXRlci1w/cm9ncmFtbWVycy13/b3JraW5nLXRvZ2V0/aGVyLW9uLWEtc29m/dHdhcmUtcHJvamVj/dC5qcGc_cz02MTJ4/NjEyJnc9MCZrPTIw/JmM9OHNYcFpvdFc5/bF9veGpwOGhWUmVf/bC1xNmRZejkweUJX/eGFFUUU5N2JUVT0",
-      "alt" => "study materials",
-      "category" => [
-        "Level" => "Beginner",
-        "Length" => 6
-      ]
-    ],
-    [
-      "title" => "Maths",
-      "description" => "Short exercises on statistics and probability.",
-      "image" => "https://imgs.search.brave.com/XwtpkSwl7_FrO-dGSLawPOX18ZmOvYR4FSdnWGhPt8k/rs:fit:860:0:0:0/g:ce/aHR0cHM6Ly9tZWRp/YS5pc3RvY2twaG90/by5jb20vaWQvNDY3/NzgyNDIzL3Bob3Rv/L2JsYWNrYm9hcmQu/anBnP3M9NjEyeDYx/MiZ3PTAmaz0yMCZj/PVJwbndDQjY5Y2hF/RmlmWDhjLVFfeVBn/aWczejB4NjlVYmNk/OVlKZGFvZlk9",
-      "alt" => "Bar chart representing maths",
-      "category" => [
-        "Level" => "Beginner",
-        "Length" => 4
-      ]
-    ],
-    [
-      "title" => "Science",
-      "description" => "Motion, forces and energy explained with diagrams.",
-      "image" => "https://imgs.search.brave.com/BFWyzFJA_zOaNuTIyYbg5Rr4IceuD0qGV5CMNp_Y0Qs/rs:fit:860:0:0:0/g:ce/aHR0cHM6Ly90NC5m/dGNkbi5uZXQvanBn/LzAyLzQ2Lzc3LzI5/LzM2MF9GXzI0Njc3/Mjk2Ml9xSEpzVHVj/aXJBU1I0RDc3RWho/ZE1EWXFWZ01LcXdQ/Vy5qcGc",
-      "alt" => "Flask and atom representing science",
-      "category" => [
-        "Level" => "Intermediate",
-        "Length" => 5
-      ]
-    ]
-  ];
+$search = trim($_GET['q'] ?? '');
+$filter = trim($_GET['filter'] ?? '');
+$page = max(1, (int) ($_GET['page'] ?? 1));
+$perPage = 10;
 
-  $beginnerCourses = getCoursesByLevel($featuredCourses, "Beginner");
-  $courseSummaries = getCourseSummaries($featuredCourses);
-  $totalWeeks      = getTotalWeeks($featuredCourses);
+$where = [];
+$params = [];
+if ($search !== '') {
+    $where[] = 'm.module_title LIKE :search';
+    $params['search'] = '%' . $search . '%';
+}
+if ($filter !== '') {
+    $where[] = 'm.level = :filter';
+    $params['filter'] = $filter;
+}
+$whereSql = $where ? ' WHERE ' . implode(' AND ', $where) : '';
+$fromSql = ' FROM modules m';
+
+$count = $pdo->prepare('SELECT COUNT(*)' . $fromSql . $whereSql);
+$count->execute($params);
+$totalRecords = (int) $count->fetchColumn();
+$totalPages = max(1, (int) ceil($totalRecords / $perPage));
+$page = min($page, $totalPages);
+$offset = ($page - 1) * $perPage;
+
+$sql = 'SELECT m.module_id, m.module_title, m.description, m.level, m.duration_weeks, m.image'
+     . $fromSql . $whereSql
+     . ' ORDER BY m.module_id DESC LIMIT :limit OFFSET :offset';
+
+$stmt = $pdo->prepare($sql);
+foreach ($params as $key => $value) {
+    $stmt->bindValue(':' . $key, $value);
+}
+$stmt->bindValue(':limit', $perPage, PDO::PARAM_INT);
+$stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
+$stmt->execute();
+$rows = $stmt->fetchAll();
+
+// The sections below the list always use every module, not just this page
+$all = $pdo->query(
+    'SELECT module_title, description, level, duration_weeks, image FROM modules ORDER BY module_id DESC'
+)->fetchAll();
+$beginnerRows = getCoursesByLevel($all, 'Beginner');
+$summaries    = getCourseSummaries($all);
+$totalWeeks   = getTotalWeeks($all);
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -53,6 +64,7 @@
       <ul class="nav-links">
         <li><a href="#home">Home</a></li>
         <li><a href="#modules">Modules</a></li>
+        <li><a href="add.php">Add module</a></li>
         <li><a href="#resources">Resources</a></li>
         <li><a href="#about">About</a></li>
       </ul>
@@ -72,36 +84,78 @@
 
       <section class="modules-section" id="modules">
         <h2>Modules</h2>
+        <form method="get" action="index.php" class="search-form">
+          <input type="search" name="q" placeholder="Search by title"
+                 value="<?= htmlspecialchars($search) ?>">
+          <select name="filter">
+            <option value="">All levels</option>
+            <?php foreach (LEVELS as $level): ?>
+              <option <?= $filter === $level ? 'selected' : '' ?>><?= $level ?></option>
+            <?php endforeach; ?>
+          </select>
+          <button type="submit">Search</button>
+          <a href="index.php">Reset</a>
+        </form>
+        <?php if (!$rows): ?>
+          <p>No records found.</p>
+        <?php endif; ?>
         <div class="gallery">
-          <?php foreach ($featuredCourses as $index => $course): ?>
+          <?php foreach ($rows as $index => $row): ?>
             <article class="card<?= $index === 0 ? ' feature' : '' ?>">
-              <img src="<?= $course["image"] ?>" alt="<?= $course["alt"] ?>">
+              <?php if (!empty($row['image'])): ?>
+                <img src="uploads/<?= rawurlencode($row['image']) ?>" alt="">
+              <?php endif; ?>
               <div class="card-body">
-                <h3><?= $course["title"] ?></h3>
-                <p><?= $course["description"] ?></p>
+                <h3><?= htmlspecialchars($row['module_title']) ?></h3>
+                <p><?= htmlspecialchars($row['description'] ?? '') ?></p>
                 <p class="meta">
-                  <?= $course["category"]["Level"] ?> &middot;
-                  <?= formatDuration($course["category"]["Length"]) ?>
+                  <?= htmlspecialchars($row['level'] ?? '') ?> &middot;
+                  <?= formatDuration((int) $row['duration_weeks']) ?>
                 </p>
                 <a href="#resources" class="card-link">Open module</a>
+                <p class="actions">
+                  <a href="edit.php?id=<?= (int) $row['module_id'] ?>">Edit</a>
+                  <a href="delete.php?id=<?= (int) $row['module_id'] ?>">Delete</a>
+                </p>
               </div>
             </article>
           <?php endforeach; ?>
         </div>
+        <p class="pages">
+          <?php
+          for ($i = 1; $i <= $totalPages; $i++) {
+              $linkParams = ['page' => $i];
+              if ($search !== '') {
+                  $linkParams['q'] = $search;
+              }
+              if ($filter !== '') {
+                  $linkParams['filter'] = $filter;
+              }
+              $url = 'index.php?' . http_build_query($linkParams) . '#modules';
+              $current = $i === $page ? ' aria-current="page"' : '';
+              echo '<a href="' . htmlspecialchars($url) . '"' . $current . '>' . $i . '</a> ';
+          }
+          ?>
+        </p>
       </section>
 
       <section class="modules-section" id="beginner">
         <h2>Beginner Courses</h2>
+        <?php if (!$beginnerRows): ?>
+          <p>No records found.</p>
+        <?php endif; ?>
         <div class="gallery">
-          <?php foreach ($beginnerCourses as $course): ?>
+          <?php foreach ($beginnerRows as $index => $course): ?>
             <article class="card">
-              <img src="<?= $course["image"] ?>" alt="<?= $course["alt"] ?>">
+              <?php if (!empty($course['image'])): ?>
+                <img src="uploads/<?= rawurlencode($course['image']) ?>" alt="">
+              <?php endif; ?>
               <div class="card-body">
-                <h3><?= $course["title"] ?></h3>
-                <p><?= $course["description"] ?></p>
+                <h3><?= htmlspecialchars($course['module_title']) ?></h3>
+                <p><?= htmlspecialchars($course['description'] ?? '') ?></p>
                 <p class="meta">
-                  <?= $course["category"]["Level"] ?> &middot;
-                  <?= formatDuration($course["category"]["Length"]) ?>
+                  <?= htmlspecialchars($course['level'] ?? '') ?> &middot;
+                  <?= formatDuration((int) $course['duration_weeks']) ?>
                 </p>
                 <a href="#resources" class="card-link">Open module</a>
               </div>
@@ -113,8 +167,8 @@
       <section class="modules-section" id="glance">
         <h2>Course at a glance</h2>
         <ul class="glance-list">
-          <?php foreach ($courseSummaries as $summary): ?>
-            <li><?= $summary ?></li>
+          <?php foreach ($summaries as $summary): ?>
+            <li><?= htmlspecialchars($summary) ?></li>
           <?php endforeach; ?>
         </ul>
         <p class="total-time">Total study time: <?= formatDuration($totalWeeks) ?></p>
